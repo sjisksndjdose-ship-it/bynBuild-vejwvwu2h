@@ -1,0 +1,81 @@
+name: Android CI Build
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Prepare Android SDK & Licenses
+        shell: bash
+        run: |
+          set -e
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          mkdir -p "$SDK_ROOT/licenses"
+          for f in \
+            "android-sdk-license:8933bad161af4178b1185d1a37fbf41ea5269c55" \
+            "android-sdk-preview-license:84831b9409646a918e30573bab4c9c91346d8772" \
+            "android-googletv-license:601085b94cd77f0b54ff86406957099ebe79c4d6" \
+            "android-googlexr-license:69276105749c6e2f8015b75567be8f78223008b1" \
+            "google-gdk-license:33b6a2b64607f11b759f320ef9dff4ae52339a65" \
+            "intel-android-extra-license:d975f751698a77b662f1254ddbeed3901e976f5a" \
+            "mips-android-sysimage-license:e9acab5b5fbb560cd7370623c3c1350a20863a0e"
+          do
+            name="${f%%:*}"
+            hash="${f#*:}"
+            echo "$hash" > "$SDK_ROOT/licenses/$name"
+          done
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager" \
+            "$(which sdkmanager 2>/dev/null || true)"
+          do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          fi
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Verify pinned Gradle 8.4
+        run: ./gradlew --version --no-daemon
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK Artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
